@@ -450,34 +450,89 @@ export function mountDetailScreen(container, ctx, params = {}) {
 
     let charSwipeStartX = null;
     let charSwipeStartY = null;
-    screen.addEventListener("pointerdown", (e) => {
+    const SWIPE_EXCLUDE_SELECTOR =
+      ".skin-stage, .skin-viewport, .era-tabs-bar, .category-filter-bar, input, textarea, select, button, a";
+
+    function beginCharSwipe(clientX, clientY, target) {
       const vw = window.innerWidth || 0;
-      // Ignore screen edges (Android edge-back gesture), skin swipe zone, and interactive inputs
+      // Ignore screen edges (Android edge-back gesture), skin swipe zone, horizontal tab bars, and controls
       if (
-        e.clientX < 32 ||
-        (vw > 0 && e.clientX > vw - 32) ||
-        e.target.closest(".skin-stage, .skin-viewport, input, textarea, select, button, a")
+        clientX < 32 ||
+        (vw > 0 && clientX > vw - 32) ||
+        (target && typeof target.closest === "function" && target.closest(SWIPE_EXCLUDE_SELECTOR))
       ) {
         charSwipeStartX = null;
         charSwipeStartY = null;
         return;
       }
-      charSwipeStartX = e.clientX;
-      charSwipeStartY = e.clientY;
-    });
-    screen.addEventListener("pointerup", (e) => {
+      charSwipeStartX = clientX;
+      charSwipeStartY = clientY;
+    }
+
+    function finishCharSwipe(clientX, clientY) {
       if (charSwipeStartX === null || charSwipeStartY === null) {
         return;
       }
-      const dx = e.clientX - charSwipeStartX;
-      const dy = e.clientY - charSwipeStartY;
+      const dx = clientX - charSwipeStartX;
+      const dy = clientY - charSwipeStartY;
       charSwipeStartX = null;
       charSwipeStartY = null;
-      if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
         stepCharacter(dx < 0 ? 1 : -1);
       }
+    }
+
+    // Touch events avoid Android Chrome pointercancel during vertical scroll drift
+    screen.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!e.touches || e.touches.length !== 1) {
+          charSwipeStartX = null;
+          charSwipeStartY = null;
+          return;
+        }
+        const t = e.touches[0];
+        beginCharSwipe(t.clientX, t.clientY, e.target);
+      },
+      { passive: true }
+    );
+    screen.addEventListener(
+      "touchend",
+      (e) => {
+        if (!e.changedTouches || e.changedTouches.length !== 1) {
+          return;
+        }
+        const t = e.changedTouches[0];
+        finishCharSwipe(t.clientX, t.clientY);
+      },
+      { passive: true }
+    );
+    screen.addEventListener(
+      "touchcancel",
+      () => {
+        charSwipeStartX = null;
+        charSwipeStartY = null;
+      },
+      { passive: true }
+    );
+
+    // Non-touch pointer fallback (mouse / stylus)
+    screen.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "touch") {
+        return;
+      }
+      beginCharSwipe(e.clientX, e.clientY, e.target);
     });
-    screen.addEventListener("pointercancel", () => {
+    screen.addEventListener("pointerup", (e) => {
+      if (e.pointerType === "touch") {
+        return;
+      }
+      finishCharSwipe(e.clientX, e.clientY);
+    });
+    screen.addEventListener("pointercancel", (e) => {
+      if (e.pointerType === "touch") {
+        return;
+      }
       charSwipeStartX = null;
       charSwipeStartY = null;
     });

@@ -1,4 +1,4 @@
-const CACHE_NAME = "yoshitsune-v1-shell-r4";
+const CACHE_NAME = "yoshitsune-v1-shell-r5";
 const NETWORK_TIMEOUT_MS = 2800;
 
 const ASSETS = [

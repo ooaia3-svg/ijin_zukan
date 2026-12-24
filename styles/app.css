@@ -1503,6 +1503,10 @@ select:focus-visible {
 }
 
 /* Detail Character Prev/Next Navigation & Compact MyMaps Card */
+.detail-screen {
+  touch-action: pan-y;
+}
+
 .detail-char-nav {
   display: flex;
   align-items: center;
