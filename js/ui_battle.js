@@ -101,13 +101,18 @@ export function mountBattleScreen(container, ctx, params = {}) {
     return { redirected: true, unmount: () => {} };
   }
 
-  let zoomed = false;
+  const ZOOM_LEVELS = [
+    { key: "normal", label: "🔍 1.0x", cls: "" },
+    { key: "compact", label: "🔍 0.8x", cls: "is-compact" },
+    { key: "zoomed", label: "🔍 1.35x", cls: "is-zoomed" },
+  ];
+  let zoomIdx = 0;
   let inspectedUid = null;
   let resultLog = "戦闘開始！\n移動先マスをタップ";
   let lastHandsDisplay = null; // { attackerUid, defenderUid, attackerHand, defenderHand }
   let aiTimerId = null;
   let endModalTimerId = null;
-  let postDuelHoldMs = 0;
+  let postDuelDelayMs = null;
   let pausedForDetail = false;
   let unmounted = false;
   let endModalShown = false;
@@ -257,13 +262,15 @@ export function mountBattleScreen(container, ctx, params = {}) {
   });
   const zoomBtn = createEl("button", {
     className: "btn btn-sky battle-zoom-btn",
-    text: "🔍 1.0x",
-    attrs: { type: "button", "aria-label": "マップ拡大切替" },
+    text: ZOOM_LEVELS[0].label,
+    attrs: { type: "button", "aria-label": "マップ倍率切替" },
     on: {
       click: () => {
-        zoomed = !zoomed;
-        zoomBtn.textContent = zoomed ? "🔍 1.35x" : "🔍 1.0x";
-        mapGridEl.classList.toggle("is-zoomed", zoomed);
+        zoomIdx = (zoomIdx + 1) % ZOOM_LEVELS.length;
+        const level = ZOOM_LEVELS[zoomIdx];
+        zoomBtn.textContent = level.label;
+        mapGridEl.classList.toggle("is-compact", level.cls === "is-compact");
+        mapGridEl.classList.toggle("is-zoomed", level.cls === "is-zoomed");
       },
     },
   });
@@ -404,6 +411,7 @@ export function mountBattleScreen(container, ctx, params = {}) {
         ctx.sfx.playDraw();
         const nextStreak = (ev.drawStreak || 0) + 1;
         resultLog = `${handsLine}\nあいこ！(${nextStreak}/5)`;
+        postDuelDelayMs = 200;
       } else {
         const winner = ev.result === "win" ? atk : def;
         if (winner?.team === "ally") {
@@ -412,8 +420,8 @@ export function mountBattleScreen(container, ctx, params = {}) {
           ctx.sfx.playLose();
         }
         resultLog = `${handsLine}\n${winner?.name || ""}の勝ち！`;
+        postDuelDelayMs = 100;
       }
-      postDuelHoldMs = 620;
       return;
     }
 
@@ -428,7 +436,7 @@ export function mountBattleScreen(container, ctx, params = {}) {
       resultLog = ev.blocked
         ? `5回あいこ！\n${u?.name || ""} 退路なし`
         : `5回あいこ！\n${u?.name || ""} 1歩後退`;
-      postDuelHoldMs = 620;
+      postDuelDelayMs = 200;
       return;
     }
 
@@ -484,13 +492,13 @@ export function mountBattleScreen(container, ctx, params = {}) {
     }
 
     if (!needsAi) {
-      postDuelHoldMs = 0;
+      postDuelDelayMs = null;
       return;
     }
 
     const baseDelay = snap.allyMode !== "manual" ? 280 : 420;
-    const delay = Math.max(baseDelay, postDuelHoldMs);
-    postDuelHoldMs = 0;
+    const delay = postDuelDelayMs !== null ? postDuelDelayMs : baseDelay;
+    postDuelDelayMs = null;
 
     aiTimerId = setTimeout(() => {
       aiTimerId = null;

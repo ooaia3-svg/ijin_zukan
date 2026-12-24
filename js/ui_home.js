@@ -447,7 +447,11 @@ export function mountHomeScreen(container, ctx, params = {}) {
     const mode = ctx.getState().audio_mode;
     shortModeBtn.classList.toggle("is-active", mode === "short");
     fullModeBtn.classList.toggle("is-active", mode === "full");
-    const rate = ctx.getState().playback_rate;
+    const liveRate =
+      typeof ctx.audioPlayer.getPlaybackRate === "function"
+        ? ctx.audioPlayer.getPlaybackRate()
+        : ctx.getState().playback_rate;
+    const rate = Number.isFinite(liveRate) ? liveRate : ctx.getState().playback_rate;
     const clampedSlider = Math.min(1.6, Math.max(1.0, rate));
     rateSlider.value = String(clampedSlider);
     rateLabelEl.textContent = `速度 ${rate.toFixed(2)}x`;
@@ -725,7 +729,12 @@ export function mountHomeScreen(container, ctx, params = {}) {
           attrs: { type: "button" },
           on: {
             click: () => {
-              ctx.navigateTo("detail", { characterId: rec.id, fromBattle: false });
+              const rosterIds = displayed.map((item) => item.id);
+              ctx.navigateTo("detail", {
+                characterId: rec.id,
+                fromBattle: false,
+                rosterIds,
+              });
             },
           },
         },

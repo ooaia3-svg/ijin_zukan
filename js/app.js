@@ -384,6 +384,9 @@ function serializeHistoryParams(screen, params) {
     return {
       characterId: typeof params.characterId === "string" ? params.characterId : "",
       fromBattle: false,
+      rosterIds: Array.isArray(params.rosterIds)
+        ? params.rosterIds.filter((id) => typeof id === "string")
+        : [],
     };
   }
   if (screen === "battle") {

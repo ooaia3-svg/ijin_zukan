@@ -1435,6 +1435,10 @@ select:focus-visible {
   box-shadow: var(--shadow-card);
 }
 
+.battle-grid.is-compact {
+  --cell-size: clamp(34px, min(7.2vw, 12vh), 54px);
+}
+
 .battle-grid.is-zoomed {
   --cell-size: clamp(62px, min(12.4vw, 20.5vh), 94px);
 }
@@ -1491,6 +1495,41 @@ select:focus-visible {
 .unit-sprite {
   width: min(48px, 84%);
   height: min(48px, 84%);
+}
+
+.battle-grid.is-zoomed .unit-sprite {
+  width: min(64px, 86%);
+  height: min(64px, 86%);
+}
+
+/* Detail Character Prev/Next Navigation & Compact MyMaps Card */
+.detail-char-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.detail-char-nav-btn {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap-min);
+  padding: 6px 10px;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detail-char-nav-pos {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.detail-mymaps-card {
+  padding: 10px 12px;
 }
 
 .unit-token.is-enemy .unit-sprite {

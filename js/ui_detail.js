@@ -77,6 +77,16 @@ export function mountDetailScreen(container, ctx, params = {}) {
   const fromBattle = Boolean(params.fromBattle);
   const onReturnToBattle =
     typeof params.onReturnToBattle === "function" ? params.onReturnToBattle : null;
+  const rawRosterIds = Array.isArray(params.rosterIds)
+    ? params.rosterIds.filter((id) => typeof id === "string" && Boolean(ctx.getCharacterById(id)))
+    : [];
+  const navIds =
+    !fromBattle && rawRosterIds.includes(charId)
+      ? rawRosterIds
+      : !fromBattle
+        ? ctx.getRoster().map((r) => r.id)
+        : [];
+  const currentNavIdx = navIds.indexOf(charId);
 
   const rec = ctx.getCharacterById(charId);
   const screen = createEl("div", { className: "screen detail-screen" });
@@ -395,6 +405,91 @@ export function mountDetailScreen(container, ctx, params = {}) {
       : null
   );
 
+  // Character prev/next navigation (buttons + horizontal swipe outside skin stage & screen edges)
+  function stepCharacter(delta) {
+    if (fromBattle || navIds.length <= 1 || currentNavIdx < 0) {
+      return;
+    }
+    const nextIdx = (currentNavIdx + delta + navIds.length) % navIds.length;
+    const nextId = navIds[nextIdx];
+    if (nextId && nextId !== rec.id) {
+      ctx.navigateTo(
+        "detail",
+        { characterId: nextId, fromBattle: false, rosterIds: navIds },
+        { historyMode: "replace" }
+      );
+    }
+  }
+
+  let charNavBar = null;
+  if (!fromBattle && navIds.length > 1 && currentNavIdx >= 0) {
+    const prevRec = ctx.getCharacterById(
+      navIds[(currentNavIdx - 1 + navIds.length) % navIds.length]
+    );
+    const nextRec = ctx.getCharacterById(navIds[(currentNavIdx + 1) % navIds.length]);
+    charNavBar = createEl(
+      "nav",
+      { className: "detail-char-nav", attrs: { "aria-label": "前後キャラ切替" } },
+      createEl("button", {
+        className: "btn btn-muted detail-char-nav-btn",
+        text: `◀ ${prevRec?.json?.names?.ja || "前へ"}`,
+        attrs: { type: "button", "aria-label": "前の偉人へ" },
+        on: { click: () => stepCharacter(-1) },
+      }),
+      createEl("span", {
+        className: "detail-char-nav-pos",
+        text: `${currentNavIdx + 1} / ${navIds.length}`,
+      }),
+      createEl("button", {
+        className: "btn btn-muted detail-char-nav-btn",
+        text: `${nextRec?.json?.names?.ja || "次へ"} ▶`,
+        attrs: { type: "button", "aria-label": "次の偉人へ" },
+        on: { click: () => stepCharacter(1) },
+      })
+    );
+
+    let charSwipeStartX = null;
+    let charSwipeStartY = null;
+    screen.addEventListener("pointerdown", (e) => {
+      const vw = window.innerWidth || 0;
+      // Ignore screen edges (Android edge-back gesture), skin swipe zone, and interactive inputs
+      if (
+        e.clientX < 32 ||
+        (vw > 0 && e.clientX > vw - 32) ||
+        e.target.closest(".skin-stage, .skin-viewport, input, textarea, select, button, a")
+      ) {
+        charSwipeStartX = null;
+        charSwipeStartY = null;
+        return;
+      }
+      charSwipeStartX = e.clientX;
+      charSwipeStartY = e.clientY;
+    });
+    screen.addEventListener("pointerup", (e) => {
+      if (charSwipeStartX === null || charSwipeStartY === null) {
+        return;
+      }
+      const dx = e.clientX - charSwipeStartX;
+      const dy = e.clientY - charSwipeStartY;
+      charSwipeStartX = null;
+      charSwipeStartY = null;
+      if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+        stepCharacter(dx < 0 ? 1 : -1);
+      }
+    });
+    screen.addEventListener("pointercancel", () => {
+      charSwipeStartX = null;
+      charSwipeStartY = null;
+    });
+  }
+
+  // My Maps card placed right above Era / Category filters for instant access
+  const myMapsSection = createEl(
+    "section",
+    { className: "card detail-mymaps-card", attrs: { "aria-label": "Googleマイマップ" } },
+    buildMyMapsWidget()
+  );
+
   // Era Tabs Bar (if multi-era)
   const eraTabsBar = createEl("div", {
     className: eraTabs.length > 0 ? "era-tabs-bar" : "era-tabs-bar is-hidden",
@@ -412,7 +507,9 @@ export function mountDetailScreen(container, ctx, params = {}) {
   const body = createEl(
     "main",
     { className: "screen-body" },
+    charNavBar,
     heroCard,
+    myMapsSection,
     eraTabsBar,
     categoryBar,
     sectionsHost
@@ -818,7 +915,7 @@ export function mountDetailScreen(container, ctx, params = {}) {
       )
     );
 
-    // 8. Places + My Maps widget
+    // 8. Places
     sectionsHost.appendChild(
       buildSectionCard(
         "8. ゆかりの地",
@@ -850,8 +947,7 @@ export function mountDetailScreen(container, ctx, params = {}) {
             item.note_ja
               ? createEl("p", { className: "entry-body", text: item.note_ja })
               : null
-          ),
-        buildMyMapsWidget()
+          )
       )
     );
 
