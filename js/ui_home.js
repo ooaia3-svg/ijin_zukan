@@ -3,6 +3,7 @@
  * Favorites (default) / All roster tabs, sorting, and Settings modal.
  */
 
+import { validateMyMapsUrl } from "./schema.js";
 import {
   exportAppStateJson,
   getStorageEstimate,
@@ -95,8 +96,13 @@ function getSortedList(records, sortKey, favoriteOrder) {
 }
 
 export function mountHomeScreen(container, ctx, params = {}) {
-  let activeTab = params.tab === "all" ? "all" : "favorites";
-  let sortKey = "sort_year";
+  let activeTab =
+    params.tab === "all" || params.tab === "favorites"
+      ? params.tab
+      : typeof ctx.getSessionHomeTab === "function"
+        ? ctx.getSessionHomeTab()
+        : "favorites";
+  let sortKey = ctx.getState().sort_key || "sort_year";
   let isSeeking = false;
   let unmounted = false;
 
@@ -316,6 +322,45 @@ export function mountHomeScreen(container, ctx, params = {}) {
     },
   });
 
+  const resumeBtn = createEl("button", {
+    className: "btn btn-gold btn-resume is-hidden",
+    text: "▶ 続きから再生",
+    attrs: { type: "button", "aria-label": "前回の続きから再生" },
+    on: {
+      click: async () => {
+        if (typeof ctx.resumeLastPlayback === "function") {
+          await ctx.resumeLastPlayback();
+          syncAudioUi();
+        }
+      },
+    },
+  });
+
+  const sleepSelect = createEl(
+    "select",
+    {
+      className: "sort-select sleep-select",
+      attrs: { "aria-label": "スリープタイマー" },
+      on: {
+        change: () => {
+          if (typeof ctx.audioPlayer.setSleepTimer === "function") {
+            ctx.audioPlayer.setSleepTimer(sleepSelect.value);
+            syncAudioUi();
+          }
+        },
+      },
+    },
+    createEl("option", { text: "🌙 スリープ: OFF", attrs: { value: "off" } }),
+    createEl("option", { text: "🌙 15分後に停止", attrs: { value: "15m" } }),
+    createEl("option", { text: "🌙 30分後に停止", attrs: { value: "30m" } }),
+    createEl("option", { text: "🌙 この曲で終了", attrs: { value: "track_end" } })
+  );
+
+  const sleepStatusBadge = createEl("span", {
+    className: "player-engine-badge sleep-badge is-hidden",
+    text: "",
+  });
+
   const playerCard = createEl(
     "section",
     { className: "card player-card", attrs: { "aria-label": "音声プレイヤー" } },
@@ -335,8 +380,10 @@ export function mountHomeScreen(container, ctx, params = {}) {
       nextBtn,
       stopBtn
     ),
+    resumeBtn,
     createEl("div", { className: "player-progress-row" }, curTimeEl, seekSlider, durTimeEl),
-    createEl("div", { className: "player-speed-row" }, rateLabelEl, rateSlider)
+    createEl("div", { className: "player-speed-row" }, rateLabelEl, rateSlider),
+    createEl("div", { className: "player-sleep-row" }, sleepSelect, sleepStatusBadge)
   );
 
   // Tabs & Sort Toolbar (Left: All, Right: Favorites [default])
@@ -347,6 +394,9 @@ export function mountHomeScreen(container, ctx, params = {}) {
     on: {
       click: () => {
         activeTab = "all";
+        if (typeof ctx.setSessionHomeTab === "function") {
+          ctx.setSessionHomeTab(activeTab);
+        }
         renderRoster();
       },
     },
@@ -359,6 +409,9 @@ export function mountHomeScreen(container, ctx, params = {}) {
     on: {
       click: () => {
         activeTab = "favorites";
+        if (typeof ctx.setSessionHomeTab === "function") {
+          ctx.setSessionHomeTab(activeTab);
+        }
         renderRoster();
       },
     },
@@ -372,6 +425,9 @@ export function mountHomeScreen(container, ctx, params = {}) {
       on: {
         change: () => {
           sortKey = sortSelect.value;
+          if (typeof ctx.updateState === "function") {
+            ctx.updateState((st) => ({ ...st, sort_key: sortKey }));
+          }
           renderRoster();
         },
       },
@@ -381,6 +437,7 @@ export function mountHomeScreen(container, ctx, params = {}) {
     createEl("option", { text: "登録順", attrs: { value: "imported" } }),
     createEl("option", { text: "お気に入り順", attrs: { value: "fav_order" } })
   );
+  sortSelect.value = sortKey;
 
   const toolbar = createEl(
     "section",
@@ -561,6 +618,37 @@ export function mountHomeScreen(container, ctx, params = {}) {
       noticeEl.classList.add("is-hidden");
     }
 
+    // Resume button shown when idle and saved resume targets an installed character
+    const resume = ctx.getState().playback_resume;
+    const resumeRec =
+      resume && resume.character_id
+        ? ctx.getCharacterById(resume.character_id)
+        : null;
+    if (pState.mode === "idle" && !pState.isLoading && resume && resumeRec) {
+      const modeLabel = resume.audio_mode === "full" ? "じっくり" : "サクッと";
+      const posLabel = formatTime(resume.position_sec || 0);
+      resumeBtn.textContent = `▶ 続きから（${resumeRec.json.names.ja}・${modeLabel} ${posLabel}）`;
+      resumeBtn.classList.remove("is-hidden");
+    } else {
+      resumeBtn.classList.add("is-hidden");
+    }
+
+    // Sleep timer sync
+    const sleep = pState.sleepTimer || { mode: "off", remainingSec: 0 };
+    if (sleepSelect.value !== sleep.mode) {
+      sleepSelect.value = sleep.mode;
+    }
+    if (sleep.mode === "15m" || sleep.mode === "30m") {
+      sleepStatusBadge.textContent = `残り ${formatTime(sleep.remainingSec)}`;
+      sleepStatusBadge.classList.remove("is-hidden");
+    } else if (sleep.mode === "track_end") {
+      sleepStatusBadge.textContent = "この曲で停止予約";
+      sleepStatusBadge.classList.remove("is-hidden");
+    } else {
+      sleepStatusBadge.textContent = "";
+      sleepStatusBadge.classList.add("is-hidden");
+    }
+
     syncProgressUi();
   }
 
@@ -580,6 +668,13 @@ export function mountHomeScreen(container, ctx, params = {}) {
     seekSlider.value = String(Math.min(audio.duration, audio.currentTime || 0));
     curTimeEl.textContent = formatTime(audio.currentTime || 0);
     durTimeEl.textContent = formatTime(audio.duration);
+    const sleep =
+      typeof ctx.audioPlayer.getSleepTimerState === "function"
+        ? ctx.audioPlayer.getSleepTimerState()
+        : null;
+    if (sleep && (sleep.mode === "15m" || sleep.mode === "30m")) {
+      sleepStatusBadge.textContent = `残り ${formatTime(sleep.remainingSec)}`;
+    }
   }
 
   function toggleFavorite(charId) {
@@ -668,6 +763,9 @@ export function mountHomeScreen(container, ctx, params = {}) {
           on: {
             click: () => {
               activeTab = "all";
+              if (typeof ctx.setSessionHomeTab === "function") {
+                ctx.setSessionHomeTab(activeTab);
+              }
               renderRoster();
             },
           },
@@ -789,6 +887,9 @@ export function mountHomeScreen(container, ctx, params = {}) {
     const zipLogEl = createEl("div", {
       className: "status-log is-hidden",
     });
+    const sharedMapsMsgEl = createEl("div", {
+      className: "form-msg is-hidden",
+    });
     const backupLogEl = createEl("div", {
       className: "status-log is-hidden",
     });
@@ -798,6 +899,95 @@ export function mountHomeScreen(container, ctx, params = {}) {
     });
     const clearLogEl = createEl("div", {
       className: "status-log is-hidden",
+    });
+
+    const sharedMapsInput = createEl("input", {
+      className: "text-input",
+      attrs: {
+        type: "url",
+        placeholder: "https://www.google.com/maps/d/...",
+        value: ctx.getState().default_mymaps_url || "",
+        "aria-label": "共通GoogleマイマップURL",
+      },
+    });
+
+    const saveSharedMapsBtn = createEl("button", {
+      className: "btn btn-sky",
+      text: "保存",
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          const raw = sharedMapsInput.value.trim();
+          if (!raw) {
+            const res = ctx.updateState((st) => ({ ...st, default_mymaps_url: "" }));
+            if (!res.ok) {
+              sharedMapsMsgEl.textContent = `❌ ${res.error?.message || "共通URLのクリアに失敗しました"}`;
+              sharedMapsMsgEl.className = "form-msg is-error";
+              return;
+            }
+            sharedMapsMsgEl.textContent = "共通マイマップURLをクリアしました。";
+            sharedMapsMsgEl.className = "form-msg";
+            return;
+          }
+          try {
+            const validated = validateMyMapsUrl(raw);
+            const res = ctx.updateState((st) => ({
+              ...st,
+              default_mymaps_url: validated,
+            }));
+            if (!res.ok) {
+              sharedMapsMsgEl.textContent = `❌ ${res.error?.message || "共通URLの保存に失敗しました"}`;
+              sharedMapsMsgEl.className = "form-msg is-error";
+              return;
+            }
+            sharedMapsInput.value = validated;
+            sharedMapsMsgEl.textContent = "✅ 共通マイマップURLを検証・保存しました。";
+            sharedMapsMsgEl.className = "form-msg";
+          } catch (err) {
+            sharedMapsMsgEl.textContent = `❌ ${err?.message || String(err)}`;
+            sharedMapsMsgEl.className = "form-msg is-error";
+          }
+        },
+      },
+    });
+
+    const clearSharedMapsBtn = createEl("button", {
+      className: "btn btn-muted",
+      text: "クリア",
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          const res = ctx.updateState((st) => ({ ...st, default_mymaps_url: "" }));
+          if (!res.ok) {
+            sharedMapsMsgEl.textContent = `❌ ${res.error?.message || "共通URLの解除に失敗しました"}`;
+            sharedMapsMsgEl.className = "form-msg is-error";
+            return;
+          }
+          sharedMapsInput.value = "";
+          sharedMapsMsgEl.textContent = "共通マイマップURLを解除しました。";
+          sharedMapsMsgEl.className = "form-msg";
+        },
+      },
+    });
+
+    const appInfo =
+      typeof ctx.getAppInfo === "function"
+        ? ctx.getAppInfo()
+        : { version: "v1.1.0", cacheTag: "r6" };
+    const appUpdateBtn = createEl("button", {
+      className: "btn btn-gold",
+      text: "🔄 最新版へ更新",
+      attrs: { type: "button" },
+      on: {
+        click: async () => {
+          appUpdateBtn.disabled = true;
+          if (typeof ctx.triggerAppUpdate === "function") {
+            await ctx.triggerAppUpdate();
+          } else {
+            window.location.reload();
+          }
+        },
+      },
     });
 
     const modalZipInput = createEl("input", {
@@ -843,6 +1033,9 @@ export function mountHomeScreen(container, ctx, params = {}) {
         const text = await file.text();
         const imported = importAppStateJson(text);
         const res = ctx.replaceState(imported);
+        sortKey = res.state.sort_key || "sort_year";
+        sortSelect.value = sortKey;
+        sharedMapsInput.value = res.state.default_mymaps_url || "";
         syncMuteUi();
         syncAudioUi();
         renderRoster();
@@ -981,7 +1174,27 @@ export function mountHomeScreen(container, ctx, params = {}) {
       createEl(
         "div",
         { className: "modal-section" },
-        createEl("div", { className: "modal-section-title", text: "2. 設定バックアップ（お気に入り・配置・マイマップURL）" }),
+        createEl("div", {
+          className: "modal-section-title",
+          text: "2. 共通 Google マイマップ URL（全キャラ既定）",
+        }),
+        createEl("div", {
+          className: "entry-submeta",
+          text: "全キャラのピンを重ねて管理する共通マイマップURLを登録すると、未設定キャラの詳細画面に自動表示されます（キャラ詳細で個別上書きも可）。",
+        }),
+        createEl(
+          "div",
+          { className: "mymaps-actions" },
+          sharedMapsInput,
+          saveSharedMapsBtn,
+          clearSharedMapsBtn
+        ),
+        sharedMapsMsgEl
+      ),
+      createEl(
+        "div",
+        { className: "modal-section" },
+        createEl("div", { className: "modal-section-title", text: "3. 設定バックアップ（お気に入り・配置・マイマップURL）" }),
         createEl(
           "div",
           { className: "modal-btn-row" },
@@ -1019,14 +1232,28 @@ export function mountHomeScreen(container, ctx, params = {}) {
       createEl(
         "div",
         { className: "modal-section" },
-        createEl("div", { className: "modal-section-title", text: "3. 端末ストレージ状態" }),
+        createEl("div", { className: "modal-section-title", text: "4. 端末ストレージ状態" }),
         storageLogEl,
         createEl("div", { className: "modal-btn-row" }, persistBtn)
       ),
       createEl(
         "div",
         { className: "modal-section" },
-        createEl("div", { className: "modal-section-title", text: "4. 端末データ全消去（2段階確認）" }),
+        createEl("div", { className: "modal-section-title", text: "5. アプリ情報・更新" }),
+        createEl(
+          "div",
+          { className: "app-version-row" },
+          createEl("span", {
+            className: "app-version-label",
+            text: `偉人図鑑 ${appInfo.version} (cache: ${appInfo.cacheTag})`,
+          }),
+          appUpdateBtn
+        )
+      ),
+      createEl(
+        "div",
+        { className: "modal-section" },
+        createEl("div", { className: "modal-section-title", text: "6. 端末データ全消去（2段階確認）" }),
         clearStage1Btn,
         clearStage2Box,
         clearLogEl

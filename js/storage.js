@@ -25,6 +25,11 @@ const MIN_PLAYBACK_RATE = 0.8;
 const MAX_PLAYBACK_RATE = 2.0;
 const DEFAULT_PLAYBACK_RATE = 1.35;
 const MAX_FORMATION_UNITS = 5;
+const MAX_RESUME_TRACK_INDEX = 100;
+const MAX_RESUME_POSITION_SEC = 86400;
+const MAX_RESUME_TITLE_LEN = 200;
+const VALID_SORT_KEYS = new Set(["sort_year", "name", "imported", "fav_order"]);
+const VALID_BATTLE_ZOOMS = new Set(["normal", "compact", "zoomed"]);
 
 export const DEFAULT_APP_STATE = Object.freeze({
   schema_version: "1.0",
@@ -41,6 +46,10 @@ export const DEFAULT_APP_STATE = Object.freeze({
     enemy_mode: "smart",
   }),
   mymaps_urls: Object.freeze(createSafeDict()),
+  default_mymaps_url: "",
+  sort_key: "sort_year",
+  battle_zoom: "normal",
+  playback_resume: null,
 });
 
 let cachedDbPromise = null;
@@ -98,6 +107,51 @@ function sanitizeFormationList(list) {
     }
   }
   return out;
+}
+
+function sanitizePlaybackResume(raw) {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+  if (!isValidCharId(raw.character_id)) {
+    return null;
+  }
+  const audio_mode = raw.audio_mode === "full" ? "full" : "short";
+  const rawIdx = raw.track_index;
+  const track_index =
+    typeof rawIdx === "number" &&
+    Number.isInteger(rawIdx) &&
+    rawIdx >= 0 &&
+    rawIdx < MAX_RESUME_TRACK_INDEX
+      ? rawIdx
+      : 0;
+  const rawPos = raw.position_sec;
+  const position_sec =
+    typeof rawPos === "number" &&
+    Number.isFinite(rawPos) &&
+    rawPos >= 0 &&
+    rawPos <= MAX_RESUME_POSITION_SEC
+      ? Math.floor(rawPos)
+      : 0;
+  const title =
+    typeof raw.title === "string"
+      ? raw.title.trim().slice(0, MAX_RESUME_TITLE_LEN)
+      : "";
+  const updated_at =
+    typeof raw.updated_at === "number" &&
+    Number.isFinite(raw.updated_at) &&
+    raw.updated_at >= 0
+      ? Math.floor(raw.updated_at)
+      : 0;
+
+  return {
+    character_id: raw.character_id,
+    audio_mode,
+    track_index,
+    position_sec,
+    title,
+    updated_at,
+  };
 }
 
 /**
@@ -173,6 +227,20 @@ export function sanitizeAppState(raw) {
     }
   }
 
+  const default_mymaps_url =
+    typeof src.default_mymaps_url === "string" &&
+    src.default_mymaps_url.trim() !== "" &&
+    isValidMyMapsUrl(src.default_mymaps_url)
+      ? validateMyMapsUrl(src.default_mymaps_url)
+      : "";
+  const sort_key = VALID_SORT_KEYS.has(src.sort_key)
+    ? src.sort_key
+    : "sort_year";
+  const battle_zoom = VALID_BATTLE_ZOOMS.has(src.battle_zoom)
+    ? src.battle_zoom
+    : "normal";
+  const playback_resume = sanitizePlaybackResume(src.playback_resume);
+
   return {
     schema_version: "1.0",
     favorites,
@@ -183,6 +251,10 @@ export function sanitizeAppState(raw) {
     selected_skins,
     last_formation,
     mymaps_urls,
+    default_mymaps_url,
+    sort_key,
+    battle_zoom,
+    playback_resume,
   };
 }
 
@@ -309,6 +381,18 @@ export function importAppStateJson(jsonText) {
       if (rawUrl.trim() !== "") {
         validateMyMapsUrl(rawUrl);
       }
+    }
+  }
+
+  if (
+    parsed.default_mymaps_url !== undefined &&
+    parsed.default_mymaps_url !== null
+  ) {
+    if (typeof parsed.default_mymaps_url !== "string") {
+      throw new Error("default_mymaps_url は文字列である必要があります");
+    }
+    if (parsed.default_mymaps_url.trim() !== "") {
+      validateMyMapsUrl(parsed.default_mymaps_url);
     }
   }
 

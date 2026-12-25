@@ -425,6 +425,31 @@ select:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.btn-resume {
+  width: 100%;
+  font-size: 13.5px;
+  white-space: normal;
+  text-align: center;
+}
+
+.player-sleep-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sleep-select {
+  flex: 1;
+  min-width: 170px;
+}
+
+.sleep-badge {
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
 /* Home Filter Tabs & Sort */
 .roster-toolbar {
   display: flex;
@@ -1678,6 +1703,21 @@ select:focus-visible {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.app-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.app-version-label {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
 }
 
 .modal-btn-stack {

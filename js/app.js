@@ -36,6 +36,10 @@ const overlayLayer = document.createElement("div");
 overlayLayer.className = "screen-layer is-hidden";
 appEl.append(primaryLayer, overlayLayer);
 
+const APP_VERSION = "v1.1.0";
+const APP_CACHE_TAG = "r6";
+const RESUME_SAVE_INTERVAL_MS = 4000;
+
 let appState = loadAppState();
 let roster = [];
 let rosterById = new Map();
@@ -45,6 +49,10 @@ let detailOverlayHandle = null;
 let navigationSeq = 0;
 let lastAudioNotice = "";
 let modalDismissible = true;
+let sessionHomeTab = "favorites";
+let activeAudioMode = appState.audio_mode;
+let lastResumeSaveAt = 0;
+let swRegistration = null;
 
 // Centralized Sprite ObjectURL cache to prevent leaks across re-renders
 const spriteUrlCache = new Map(); // key: `${charId}::${filePath}` -> objectUrl
@@ -335,13 +343,77 @@ async function importZipFiles(files) {
   return { okCount, failCount, logs };
 }
 
-async function playCharacters(records, audioMode) {
+function persistPlaybackResume(force = false) {
+  const pState = audioPlayer.getState();
+  if (pState.mode === "idle" || !pState.currentTrack || !pState.currentTrack.characterId) {
+    return;
+  }
+  const now = Date.now();
+  if (!force && now - lastResumeSaveAt < RESUME_SAVE_INTERVAL_MS) {
+    return;
+  }
+  lastResumeSaveAt = now;
+  const nextResume = {
+    character_id: pState.currentTrack.characterId,
+    audio_mode: activeAudioMode === "full" ? "full" : "short",
+    track_index:
+      typeof pState.currentTrack.charTrackIndex === "number"
+        ? pState.currentTrack.charTrackIndex
+        : 0,
+    position_sec: Math.max(0, Math.floor(pState.trackRelativeTime || 0)),
+    title: pState.currentTrack.title || "",
+    updated_at: now,
+  };
+  try {
+    appState = saveAppState({ ...appState, playback_resume: nextResume });
+  } catch (_) {
+    // Do not interrupt active playback if localStorage quota is temporarily tight
+  }
+}
+
+function clearPlaybackResume() {
+  if (!appState.playback_resume) {
+    return;
+  }
+  try {
+    appState = saveAppState({ ...appState, playback_resume: null });
+  } catch (_) {
+    // ignore
+  }
+  if (currentHandle && typeof currentHandle.onAudioUpdate === "function") {
+    currentHandle.onAudioUpdate();
+  }
+}
+
+if (audioEl) {
+  audioEl.addEventListener("timeupdate", () => {
+    persistPlaybackResume(false);
+  });
+  audioEl.addEventListener("pause", () => {
+    if (!audioEl.ended) {
+      persistPlaybackResume(true);
+    }
+  });
+  audioEl.addEventListener("ended", () => {
+    const pState = audioPlayer.getState();
+    const isPlaylistEnd =
+      pState.mode === "mse" ||
+      (pState.mode === "ram" && pState.currentIndex >= pState.totalTracks - 1);
+    if (isPlaylistEnd) {
+      clearPlaybackResume();
+    }
+  });
+}
+
+async function playCharacters(records, audioMode, playOpts = {}) {
   lastAudioNotice = "";
   const mode = audioMode === "full" ? "full" : "short";
+  activeAudioMode = mode;
   const tracks = [];
 
   for (const rec of records) {
     const resolved = resolveAudioTracks(rec.json, mode);
+    let charTrackIndex = 0;
     for (const item of resolved) {
       if (rec.blobs && rec.blobs[item.key]) {
         const blobKey = item.key;
@@ -350,8 +422,10 @@ async function playCharacters(records, audioMode) {
           title: item.title,
           artist: item.artist,
           characterId: item.characterId,
+          charTrackIndex,
           getBlob: async () => targetRec.blobs[blobKey] || null,
         });
+        charTrackIndex += 1;
       }
     }
   }
@@ -369,7 +443,46 @@ async function playCharacters(records, audioMode) {
     return false;
   }
 
-  return await audioPlayer.loadAndPlay(tracks);
+  const ok = await audioPlayer.loadAndPlay(tracks, playOpts);
+  if (ok) {
+    persistPlaybackResume(true);
+  }
+  return ok;
+}
+
+async function resumeLastPlayback() {
+  const resume = appState.playback_resume;
+  if (!resume || !resume.character_id) {
+    showToast("前回の再生位置がありません", true);
+    return false;
+  }
+  const targetRec = rosterById.get(resume.character_id);
+  if (!targetRec) {
+    clearPlaybackResume();
+    showToast("前回の再生キャラが見つかりませんでした", true);
+    return false;
+  }
+  const mode = resume.audio_mode === "full" ? "full" : "short";
+  if (appState.audio_mode !== mode) {
+    updateState((st) => ({ ...st, audio_mode: mode }));
+  }
+  const others = roster.filter((r) => r.id !== targetRec.id);
+  return await playCharacters([targetRec, ...others], mode, {
+    startIndex: resume.track_index || 0,
+    startOffsetSec: resume.position_sec || 0,
+  });
+}
+
+async function triggerAppUpdate() {
+  showToast("最新版の更新を確認しています...");
+  if (swRegistration && typeof swRegistration.update === "function") {
+    try {
+      await swRegistration.update();
+    } catch (_) {
+      // Proceed to reload even if SW update check failed offline
+    }
+  }
+  window.location.reload();
 }
 
 let currentParams = {};
@@ -581,13 +694,21 @@ const ctx = {
   showToast,
   importZipFiles,
   playCharacters,
+  resumeLastPlayback,
   getLastAudioNotice: () => lastAudioNotice,
+  getSessionHomeTab: () => sessionHomeTab,
+  setSessionHomeTab: (tab) => {
+    sessionHomeTab = tab === "all" ? "all" : "favorites";
+  },
+  getAppInfo: () => ({ version: APP_VERSION, cacheTag: APP_CACHE_TAG }),
+  triggerAppUpdate,
   navigateTo,
   openDetailFromBattle,
 };
 
 // Cleanup on page exit, preserving state during bfcache hibernation (M1)
 window.addEventListener("pagehide", (event) => {
+  persistPlaybackResume(true);
   if (event && event.persisted) {
     return;
   }
@@ -608,9 +729,14 @@ window.addEventListener("pageshow", (event) => {
 
 // Service Worker registration
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js").catch(() => {
-    // Silent fallback when SW registration is unavailable
-  });
+  navigator.serviceWorker
+    .register("./sw.js")
+    .then((reg) => {
+      swRegistration = reg;
+    })
+    .catch(() => {
+      // Silent fallback when SW registration is unavailable
+    });
 }
 
 async function bootstrap() {

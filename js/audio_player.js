@@ -317,12 +317,16 @@ export class AudioPlaylistPlayer {
     this._ramTracks = []; // RAM fallback mode: [{ url, title, artist, characterId, index }]
     this._currentIndex = -1;
     this._lastNotice = "";
+    this._sleepMode = "off"; // "off" | "15m" | "30m" | "track_end"
+    this._sleepEndsAt = 0;
+    this._sleepTimerId = null;
+    this._pendingSeekOffsetSec = 0;
 
     this._boundTimeUpdate = () => this._handleTimeUpdate();
     this._boundEnded = () => this._handleEnded();
     this._boundPlay = () => this._handlePlay();
     this._boundPause = () => this._handlePause();
-    this._boundLoadedMetadata = () => this._applyAudioSettings();
+    this._boundLoadedMetadata = () => this._handleLoadedMetadata();
 
     if (this._audio && typeof this._audio.addEventListener === "function") {
       this._audio.addEventListener("timeupdate", this._boundTimeUpdate);
@@ -358,12 +362,79 @@ export class AudioPlaylistPlayer {
     return this._muted;
   }
 
+  setSleepTimer(mode, options = {}) {
+    this._clearSleepTimer(false);
+    const normalized =
+      mode === "15m" || mode === "30m" || mode === "track_end" ? mode : "off";
+    this._sleepMode = normalized;
+
+    if (normalized === "15m" || normalized === "30m") {
+      const defaultMs = (normalized === "15m" ? 15 : 30) * 60 * 1000;
+      const durationMs =
+        typeof options.durationMs === "number" &&
+        Number.isFinite(options.durationMs) &&
+        options.durationMs > 0
+          ? options.durationMs
+          : defaultMs;
+      this._sleepEndsAt = Date.now() + durationMs;
+      this._sleepTimerId = setTimeout(() => {
+        this._sleepTimerId = null;
+        this._sleepMode = "off";
+        this._sleepEndsAt = 0;
+        if (this._audio && !this._audio.paused) {
+          this.pause();
+        }
+        this._emitNotice("🌙 スリープタイマーで再生を停止しました。");
+        this._emitState();
+      }, durationMs);
+    }
+
+    this._emitState();
+    return this.getSleepTimerState();
+  }
+
+  getSleepTimerState() {
+    if (this._sleepMode === "15m" || this._sleepMode === "30m") {
+      const remainingMs = Math.max(0, this._sleepEndsAt - Date.now());
+      return {
+        mode: this._sleepMode,
+        endsAt: this._sleepEndsAt,
+        remainingSec: Math.ceil(remainingMs / 1000),
+      };
+    }
+    return {
+      mode: this._sleepMode,
+      endsAt: 0,
+      remainingSec: 0,
+    };
+  }
+
+  _clearSleepTimer(emit = false) {
+    if (this._sleepTimerId !== null) {
+      clearTimeout(this._sleepTimerId);
+      this._sleepTimerId = null;
+    }
+    this._sleepMode = "off";
+    this._sleepEndsAt = 0;
+    if (emit) {
+      this._emitState();
+    }
+  }
+
   getState() {
     const list = this._mode === "mse" ? this._mseTracks : this._ramTracks;
     const currentTrack =
       this._currentIndex >= 0 && this._currentIndex < list.length
         ? list[this._currentIndex]
         : null;
+    const rawTime = this._audio && Number.isFinite(this._audio.currentTime)
+      ? Math.max(0, this._audio.currentTime)
+      : 0;
+    const trackStart =
+      this._mode === "mse" && currentTrack && Number.isFinite(currentTrack.start)
+        ? currentTrack.start
+        : 0;
+    const trackRelativeTime = Math.max(0, rawTime - trackStart);
     return {
       mode: this._mode,
       isLoading: this._isLoading,
@@ -371,10 +442,12 @@ export class AudioPlaylistPlayer {
       currentIndex: this._currentIndex,
       totalTracks: list.length,
       currentTrack,
+      trackRelativeTime,
       playbackRate: this._playbackRate,
       muted: this._muted,
       trackBounds: this._trackBounds.map((b) => ({ ...b })),
       notice: this._lastNotice,
+      sleepTimer: this.getSleepTimerState(),
     };
   }
 
@@ -382,6 +455,7 @@ export class AudioPlaylistPlayer {
     const token = ++this._sessionToken;
     this._cleanupResources();
     this._lastNotice = "";
+    this._pendingSeekOffsetSec = 0;
 
     const rawTracks = Array.isArray(tracks) ? tracks : [];
     if (rawTracks.length === 0) {
@@ -399,6 +473,17 @@ export class AudioPlaylistPlayer {
       );
     }
 
+    const startIndex =
+      typeof opts.startIndex === "number" && Number.isInteger(opts.startIndex)
+        ? Math.max(0, Math.min(cappedTracks.length - 1, opts.startIndex))
+        : 0;
+    const startOffsetSec =
+      typeof opts.startOffsetSec === "number" &&
+      Number.isFinite(opts.startOffsetSec) &&
+      opts.startOffsetSec > 0
+        ? opts.startOffsetSec
+        : 0;
+
     this._isLoading = true;
     this._emitState();
 
@@ -407,7 +492,12 @@ export class AudioPlaylistPlayer {
 
     if (canMse) {
       try {
-        const ok = await this._startMseSession(cappedTracks, token);
+        const ok = await this._startMseSession(
+          cappedTracks,
+          token,
+          startIndex,
+          startOffsetSec
+        );
         if (token !== this._sessionToken) {
           return false;
         }
@@ -440,7 +530,12 @@ export class AudioPlaylistPlayer {
     }
 
     try {
-      const ok = await this._startRamFallback(cappedTracks, token);
+      const ok = await this._startRamFallback(
+        cappedTracks,
+        token,
+        startIndex,
+        startOffsetSec
+      );
       if (token !== this._sessionToken) {
         return false;
       }
@@ -517,6 +612,8 @@ export class AudioPlaylistPlayer {
   stop() {
     this._sessionToken += 1;
     this._isLoading = false;
+    this._pendingSeekOffsetSec = 0;
+    this._clearSleepTimer(false);
     this._cancelActivePendingMse("再生が停止されました");
     if (this._audio) {
       try {
@@ -874,7 +971,7 @@ export class AudioPlaylistPlayer {
     return total;
   }
 
-  async _startMseSession(tracks, token, startIndex = 0) {
+  async _startMseSession(tracks, token, startIndex = 0, startOffsetSec = 0) {
     const ms = new globalThis.MediaSource();
     this._activeMseUrl = URL.createObjectURL(ms);
     this._mseTracks = tracks.map((track, index) => ({
@@ -883,6 +980,8 @@ export class AudioPlaylistPlayer {
       title: track?.title || `Track ${index + 1}`,
       artist: track?.artist || this._album,
       characterId: track?.characterId || "",
+      charTrackIndex:
+        typeof track?.charTrackIndex === "number" ? track.charTrackIndex : 0,
       start: 0,
       end: 0,
       byteLength: 0,
@@ -1017,8 +1116,19 @@ export class AudioPlaylistPlayer {
     }
 
     if (this._audio) {
+      const initialEntry = this._mseTracks[startIndex];
+      let targetTime = 0;
+      if (initialEntry && initialEntry.state === "buffered") {
+        targetTime = initialEntry.start || 0;
+        if (startOffsetSec > 0 && initialEntry.end > initialEntry.start + 1) {
+          targetTime = Math.min(
+            initialEntry.end - 0.5,
+            initialEntry.start + startOffsetSec
+          );
+        }
+      }
       try {
-        this._audio.currentTime = 0;
+        this._audio.currentTime = Math.max(0, targetTime);
       } catch (_) {
         // ignore if audio element is not yet seekable
       }
@@ -1370,12 +1480,13 @@ export class AudioPlaylistPlayer {
     });
   }
 
-  async _startRamFallback(tracks, token) {
+  async _startRamFallback(tracks, token, startIndex = 0, startOffsetSec = 0) {
     this._cleanupResources();
     this._mode = "ram";
     this._ramTracks = [];
 
     let totalBytes = 0;
+    let mappedStartIndex = 0;
     for (let i = 0; i < tracks.length; i += 1) {
       if (token !== this._sessionToken) {
         return false;
@@ -1402,6 +1513,9 @@ export class AudioPlaylistPlayer {
         throw new Error("単一トラックが上限容量を超過しました");
       }
       totalBytes += blobSize;
+      if (i === startIndex) {
+        mappedStartIndex = this._ramTracks.length;
+      }
       // Reuse the original Blob directly to avoid duplicating bytes in RAM
       this._ramTracks.push({
         index: this._ramTracks.length,
@@ -1409,6 +1523,8 @@ export class AudioPlaylistPlayer {
         title: track.title || `Track ${this._ramTracks.length + 1}`,
         artist: track.artist || this._album,
         characterId: track.characterId || "",
+        charTrackIndex:
+          typeof track.charTrackIndex === "number" ? track.charTrackIndex : 0,
       });
     }
 
@@ -1418,11 +1534,15 @@ export class AudioPlaylistPlayer {
       return false;
     }
 
-    await this._playRamIndex(0, token);
+    const safeStart = Math.max(
+      0,
+      Math.min(this._ramTracks.length - 1, mappedStartIndex)
+    );
+    await this._playRamIndex(safeStart, token, startOffsetSec);
     return true;
   }
 
-  async _playRamIndex(index, token) {
+  async _playRamIndex(index, token, startOffsetSec = 0) {
     if (
       token !== this._sessionToken ||
       !this._audio ||
@@ -1433,9 +1553,13 @@ export class AudioPlaylistPlayer {
     }
     this._currentIndex = index;
     const item = this._ramTracks[index];
+    this._pendingSeekOffsetSec = startOffsetSec > 0 ? startOffsetSec : 0;
     this._audio.src = item.url;
     if (typeof this._audio.load === "function") {
       this._audio.load();
+    }
+    if (this._pendingSeekOffsetSec > 0) {
+      this._tryApplyPendingSeek();
     }
     this._applyAudioSettings();
     this._updateMediaSessionMetadata(item.title, item.artist);
@@ -1446,8 +1570,32 @@ export class AudioPlaylistPlayer {
     if (token !== this._sessionToken) {
       return;
     }
+    if (this._pendingSeekOffsetSec > 0) {
+      this._tryApplyPendingSeek();
+    }
     this._updateMediaSessionPlaybackState("playing");
     this._emitState();
+  }
+
+  _tryApplyPendingSeek() {
+    if (!this._audio || this._pendingSeekOffsetSec <= 0) {
+      return;
+    }
+    const dur = this._audio.duration;
+    if (typeof dur === "number" && Number.isFinite(dur) && dur > 1) {
+      const target = Math.min(Math.max(0, dur - 0.5), this._pendingSeekOffsetSec);
+      try {
+        this._audio.currentTime = target;
+        this._pendingSeekOffsetSec = 0;
+      } catch (_) {
+        // Retry once metadata finishes loading
+      }
+    }
+  }
+
+  _handleLoadedMetadata() {
+    this._tryApplyPendingSeek();
+    this._applyAudioSettings();
   }
 
   _syncMseTrackIndex(force = false) {
@@ -1469,11 +1617,22 @@ export class AudioPlaylistPlayer {
           : bufferedEntries[bufferedEntries.length - 1];
     }
     const idx = matched.index;
-    if (force || idx !== this._currentIndex) {
+    const prevIdx = this._currentIndex;
+    if (force || idx !== prevIdx) {
+      const crossedForwardForSleep =
+        !force &&
+        this._sleepMode === "track_end" &&
+        prevIdx >= 0 &&
+        idx > prevIdx;
       this._currentIndex = idx;
       this._updateMediaSessionMetadata(matched.title, matched.artist);
       if (this._onTrackChange) {
         this._onTrackChange(matched, idx, this._mseTracks.length);
+      }
+      if (crossedForwardForSleep) {
+        this._clearSleepTimer(false);
+        this.pause();
+        this._emitNotice("🌙 この曲の終了で再生を停止しました。");
       }
       this._emitState();
     }
@@ -1640,11 +1799,22 @@ export class AudioPlaylistPlayer {
 
   _handleEnded() {
     if (this._mode === "mse") {
+      if (this._sleepMode === "track_end") {
+        this._clearSleepTimer(false);
+        this._emitNotice("🌙 この曲の終了で再生を停止しました。");
+      }
       this._updateMediaSessionPlaybackState("none");
       this._emitState();
       return;
     }
     if (this._mode === "ram") {
+      if (this._sleepMode === "track_end") {
+        this._clearSleepTimer(false);
+        this._updateMediaSessionPlaybackState("paused");
+        this._emitNotice("🌙 この曲の終了で再生を停止しました。");
+        this._emitState();
+        return;
+      }
       const nextIdx = this._currentIndex + 1;
       if (nextIdx < this._ramTracks.length) {
         this._playRamIndex(nextIdx, this._sessionToken).catch((err) => {

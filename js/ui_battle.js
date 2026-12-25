@@ -106,7 +106,9 @@ export function mountBattleScreen(container, ctx, params = {}) {
     { key: "compact", label: "🔍 0.8x", cls: "is-compact" },
     { key: "zoomed", label: "🔍 1.35x", cls: "is-zoomed" },
   ];
-  let zoomIdx = 0;
+  const savedZoomKey = ctx.getState().battle_zoom || "normal";
+  const initialZoomIdx = ZOOM_LEVELS.findIndex((z) => z.key === savedZoomKey);
+  let zoomIdx = initialZoomIdx >= 0 ? initialZoomIdx : 0;
   let inspectedUid = null;
   let resultLog = "戦闘開始！\n移動先マスをタップ";
   let lastHandsDisplay = null; // { attackerUid, defenderUid, attackerHand, defenderHand }
@@ -260,9 +262,10 @@ export function mountBattleScreen(container, ctx, params = {}) {
     className: "battle-phase-pill",
     text: "準備中...",
   });
+  const initialZoom = ZOOM_LEVELS[zoomIdx];
   const zoomBtn = createEl("button", {
     className: "btn btn-sky battle-zoom-btn",
-    text: ZOOM_LEVELS[0].label,
+    text: initialZoom.label,
     attrs: { type: "button", "aria-label": "マップ倍率切替" },
     on: {
       click: () => {
@@ -271,12 +274,15 @@ export function mountBattleScreen(container, ctx, params = {}) {
         zoomBtn.textContent = level.label;
         mapGridEl.classList.toggle("is-compact", level.cls === "is-compact");
         mapGridEl.classList.toggle("is-zoomed", level.cls === "is-zoomed");
+        if (typeof ctx.updateState === "function") {
+          ctx.updateState((st) => ({ ...st, battle_zoom: level.key }));
+        }
       },
     },
   });
 
   const mapGridEl = createEl("div", {
-    className: "battle-grid",
+    className: initialZoom.cls ? `battle-grid ${initialZoom.cls}` : "battle-grid",
     attrs: { role: "grid", "aria-label": "8掛ける5バトルマップ" },
   });
 

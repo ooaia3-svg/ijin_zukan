@@ -705,22 +705,27 @@ export function mountDetailScreen(container, ctx, params = {}) {
 
   function buildMyMapsWidget() {
     const savedOverride = ctx.getState().mymaps_urls[rec.id] || "";
-    const effectiveUrl = savedOverride || c.mymaps_url || "";
-    const safeUrl = effectiveUrl && isValidMyMapsUrl(effectiveUrl) ? effectiveUrl : "";
+    const ownUrl = savedOverride || c.mymaps_url || "";
+    const safeOwnUrl = ownUrl && isValidMyMapsUrl(ownUrl) ? ownUrl : "";
 
     const linkHolder = createEl("div", { className: "mymaps-actions" });
     const msgEl = createEl("div", { className: "form-msg is-hidden" });
 
     function refreshLink() {
       linkHolder.textContent = "";
-      const curOverride = ctx.getState().mymaps_urls[rec.id] || "";
-      const curUrl = curOverride || c.mymaps_url || "";
+      const state = ctx.getState();
+      const curOverride = state.mymaps_urls[rec.id] || "";
+      const curCharUrl = c.mymaps_url || "";
+      const sharedDefault = state.default_mymaps_url || "";
+      const curUrl = curOverride || curCharUrl || sharedDefault;
+      const usingShared = !curOverride && !curCharUrl && Boolean(sharedDefault);
+
       if (curUrl && isValidMyMapsUrl(curUrl)) {
         const validHref = validateMyMapsUrl(curUrl);
         linkHolder.appendChild(
           createEl("a", {
             className: "btn btn-primary",
-            text: "🗺️ Googleマイマップを開く",
+            text: usingShared ? "🗺️ 共通マイマップを開く" : "🗺️ Googleマイマップを開く",
             attrs: {
               href: validHref,
               target: "_blank",
@@ -728,11 +733,19 @@ export function mountDetailScreen(container, ctx, params = {}) {
             },
           })
         );
+        if (usingShared) {
+          linkHolder.appendChild(
+            createEl("span", {
+              className: "entry-submeta",
+              text: "設定の共通マイマップを使用中（下の欄でキャラ個別上書き可）",
+            })
+          );
+        }
       } else {
         linkHolder.appendChild(
           createEl("span", {
             className: "entry-submeta",
-            text: "マイマップURL未登録（KMLをGoogleマイマップへ登録後、共有URLを下に入力できます）",
+            text: "マイマップURL未登録（設定の「共通マイマップURL」または下の個別欄で登録できます）",
           })
         );
       }
@@ -743,7 +756,7 @@ export function mountDetailScreen(container, ctx, params = {}) {
       attrs: {
         type: "url",
         placeholder: "https://www.google.com/maps/d/...",
-        value: safeUrl,
+        value: safeOwnUrl,
         "aria-label": "GoogleマイマップURL",
       },
     });
